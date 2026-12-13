@@ -147,6 +147,17 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(outcome.applied, outcome.message)
         self.assertEqual(outcome.entries["github.com"], "140.82.113.3")
 
+    def test_stale_pinned_entry_is_not_carried(self):
+        """A previously written IP must re-verify before it is copied forward again."""
+        report = make_report()
+        report.best = {}
+        report.pinned = {"github.com": "57.155.223.240", "api.github.com": "20.205.243.168"}
+        entries, carried, skipped = service._plan_entries(report, probe=lambda host, ip: host == "api.github.com")
+        self.assertEqual(entries.get("api.github.com"), "20.205.243.168")
+        self.assertNotIn("github.com", entries)
+        self.assertIn("github.com", skipped)
+        self.assertEqual(carried, ["api.github.com"])
+
     def test_restore_removes_managed_blocks(self):
         with self._patch_direct():
             service.repair(make_report(), auto_rollback=False)

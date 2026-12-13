@@ -27,6 +27,7 @@ GitHubFix 不假设某一个“万能 IP”。它会从多个 DNS 来源、hosts
 - **Git 冲突清理**：识别第三方 url.*.insteadOf 改写（例如旧工具留下的 ghfast 全局改写），备份 .gitconfig 后一键清理。
 - **公共镜像测速**：测速 ghfast.top、gh-proxy.com 等公共 GitHub 镜像，生成加速 clone 命令。仅限公开仓库，禁止携带令牌或私有代码。
 - **诊断报告**：输出 Markdown，包含每个域名的候选 IP、TLS/HTTP 结果、镜像测速和建议。
+- **hosts 健康自愈**：写入的 IP 会随线路调整失效。程序启动后与每 5 分钟复查已写入的 IP（直连 TCP/TLS/HTTP），发现失效就自动重新测速并重写；也可手动点“检查 hosts 是否失效”。
 
 ## 快速开始
 
@@ -72,6 +73,12 @@ GitHubFix 不假设某一个“万能 IP”。它会从多个 DNS 来源、hosts
 
     # 只写 hosts，不启动智能代理
     .\dist\GitHubFix-CLI.exe apply --no-proxy
+
+    # 检查 hosts 中已写入的 IP 是否仍然可用
+    .\dist\GitHubFix-CLI.exe health
+
+    # 失效时自动重新测速并修复（--check-only 只检查不写入）
+    .\dist\GitHubFix-CLI.exe heal
 
     # 恢复
     .\dist\GitHubFix-CLI.exe restore

@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import __version__
 from .core import git_tools
 from .core.diagnostics import diagnose
+from .core.heal import check_hosts_health, heal
 from .core.hosts import is_admin, read_hosts
 from .core.mirrors import clone_command, probe_mirrors
 from .core.models import DOMAINS
@@ -19,6 +20,9 @@ from .core.proxy_controller import ProxyController
 from .core.reporting import save_report
 from .core.service import repair, restore
 from .elevation import relaunch_as_admin
+
+# hosts 里的 IP 会被运营商线路悄悄“弃用”，定期复查并自动修复。
+WATCHDOG_INTERVAL_MS = 5 * 60 * 1000
 
 
 BG = "#0b1220"
@@ -226,6 +230,18 @@ class GitHubFixApp:
         ttk.Button(actions, text="查看选中域名的全部候选", style="Small.TButton", command=self._show_candidates).pack(side="left")
         ttk.Button(actions, text="测试公共镜像", style="Small.TButton", command=self._probe_mirrors).pack(side="left", padx=6)
         ttk.Button(actions, text="刷新 Git 信息", style="Small.TButton", command=self._refresh_git).pack(side="left")
+        ttk.Button(actions, text="检查 hosts 是否失效", style="Small.TButton", command=self._check_health).pack(side="left", padx=6)
+        self.hosts_health_label = tk.Label(
+            frame,
+            text="hosts 健康：尚未检查",
+            bg=CARD,
+            fg=MUTED,
+            font=FONT_SMALL,
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        )
+        self.hosts_health_label.pack(fill="x", pady=(0, 6))
 
         columns = ("host", "label", "ip", "stability", "latency", "http", "status")
         self.domain_tree = ttk.Treeview(frame, columns=columns, show="headings", height=11)
@@ -397,6 +413,8 @@ class GitHubFixApp:
                             callback(result)
                         except Exception as exc:
                             self._log(f"回调失败: {exc}", "err")
+                elif kind == "refresh":
+                    self._refresh_diagnose(include_mirrors=False)
                 elif kind == "error":
                     exc, callback = payload
                     self._set_busy(False)
@@ -455,6 +473,89 @@ class GitHubFixApp:
             self._log(f"检查残留代理设置失败: {exc}", "warn")
         self._refresh_proxy_status()
         self._refresh_diagnose(include_mirrors=False)
+        self.root.after(3000, self._watchdog_tick)
+
+    # ---------- hosts 健康自愈 ----------
+    def _check_health(self) -> None:
+        def work(log):
+            return check_hosts_health(progress=log)
+
+        self._run_task("检查 hosts 健康", work, self._health_done)
+
+    def _health_done(self, health) -> None:
+        if health is None:
+            return
+        self._render_health(health)
+        if not health.managed:
+            messagebox.showinfo("hosts 健康检查", "hosts 中没有 GitHubFix 配置，请先执行一键智能加速。", parent=self.root)
+            return
+        if health.ok:
+            return
+        dead = "、".join(health.dead) or "未知"
+        if not is_admin():
+            messagebox.showwarning(
+                "hosts 中的 IP 已失效",
+                f"以下域名的 IP 已不可达：{dead}\n\n请以管理员身份重新打开本程序后执行一键修复。",
+                parent=self.root,
+            )
+            return
+        if messagebox.askyesno(
+            "hosts 中的 IP 已失效",
+            f"以下域名的 IP 已不可达：{dead}\n\n是否立即重新测速并修复？",
+            parent=self.root,
+        ):
+            self._heal_now()
+
+    def _heal_now(self) -> None:
+        def work(log):
+            return heal(progress=log)
+
+        self._run_task("修复 hosts", work, self._heal_done)
+
+    def _heal_done(self, outcome) -> None:
+        if outcome is None:
+            return
+        self._log(("✔ " if outcome.healthy else "⚠ ") + outcome.message, "ok" if outcome.healthy else "warn")
+        if outcome.health:
+            self._render_health(outcome.health)
+        if outcome.healed:
+            self._refresh_diagnose(include_mirrors=False)
+        elif not outcome.healthy:
+            messagebox.showwarning("修复 hosts", outcome.message, parent=self.root)
+
+    def _render_health(self, health) -> None:
+        if not hasattr(self, "hosts_health_label"):
+            return
+        if not health.managed:
+            text = "hosts 健康：未安装 GitHubFix 配置"
+            colour = YELLOW
+        elif health.ok:
+            text = f"hosts 健康：{len(health.reachable)} 个域名直连可用（检查于 {health.checked_at[11:19]}）"
+            colour = GREEN
+        else:
+            text = "hosts 健康：失效 → " + "、".join(health.dead) + "（可点上方按钮修复）"
+            colour = RED
+        self.hosts_health_label.configure(text=text, fg=colour)
+
+    def _watchdog_tick(self) -> None:
+        """Background check: a written IP dies silently, so look again every few minutes."""
+        if self._closing:
+            return
+        if not self._busy:
+            q = self._queue
+
+            def worker():
+                try:
+                    outcome = heal(progress=lambda message: q.put(("log", "· " + message)))
+                    if outcome.health:
+                        q.put(("log", ("✔ " if outcome.healthy else "⚠ ") + outcome.message))
+                    if outcome.healed:
+                        q.put(("refresh", None))
+                except Exception as exc:
+                    q.put(("log", f"后台健康检查失败: {exc}"))
+
+            threading.Thread(target=worker, name="GitHubFixWatchdog", daemon=True).start()
+        self.root.after(WATCHDOG_INTERVAL_MS, self._watchdog_tick)
 
     def _refresh_diagnose(self, include_mirrors: bool = False) -> None:
         def work(log):

@@ -9,6 +9,7 @@ from typing import Sequence
 from . import __version__
 from .core import git_tools
 from .core.diagnostics import diagnose
+from .core.heal import check_hosts_health, heal
 from .core.mirrors import accelerate_url, probe_mirrors
 from .core.proxy_controller import ProxyController
 from .core.reporting import report_markdown, save_report
@@ -65,6 +66,32 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 _print("\n正在停止智能代理…")
                 controller.stop()
     return 0 if outcome.applied else 1
+
+
+def cmd_health(args: argparse.Namespace) -> int:
+    health = check_hosts_health(progress=_progress)
+    if args.json:
+        _print(json.dumps(health.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if health.ok else 1
+    if not health.managed:
+        _print("hosts 中没有 GitHubFix 配置块。")
+        return 1
+    for line in health.detail:
+        _print(line)
+    _print("")
+    _print("状态: " + ("正常" if health.ok else "异常（可用 heal 自动修复）"))
+    return 0 if health.ok else 1
+
+
+def cmd_heal(args: argparse.Namespace) -> int:
+    outcome = heal(progress=_progress, check_only=args.check_only)
+    _print(outcome.message)
+    if args.json:
+        _print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+    if outcome.health and not outcome.healthy:
+        for line in outcome.health.detail:
+            _print("  " + line)
+    return 0 if outcome.healthy else 1
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
@@ -173,6 +200,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-y", "--yes", action="store_true", help="不询问")
     p.add_argument("--no-proxy", action="store_true", help="只写 hosts，不启动智能代理")
     p.set_defaults(func=cmd_apply)
+
+    p = sub.add_parser("health", help="检查 hosts 中已写入的 IP 是否仍然可用")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(func=cmd_health)
+
+    p = sub.add_parser("heal", help="hosts 中的 IP 失效时自动重新测速并修复")
+    p.add_argument("--check-only", action="store_true", help="只检查，不写入")
+    p.add_argument("--json", action="store_true", help="输出 JSON")
+    p.set_defaults(func=cmd_heal)
 
     p = sub.add_parser("restore", help="恢复 hosts、系统代理和 SSH 配置")
     p.set_defaults(func=cmd_restore)

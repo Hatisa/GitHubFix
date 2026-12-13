@@ -63,13 +63,38 @@ def _sleep(seconds: float) -> None:
 # 选择要写入的记录
 # ---------------------------------------------------------------------------
 
-def _plan_entries(report: DiagnosisReport) -> tuple[dict[str, str], list[str], list[str]]:
+def _probe_pinned(pinned: dict[str, str], *, timeout: float = 4.0) -> dict[str, bool]:
+    """Re-verify the IPs currently present in our managed block.
+
+    Carrying a stale entry is exactly how a dead IP survives from one repair to
+    the next (it was written weeks ago, the edge moved on, and every later run
+    copied it forward). So a carried entry has to prove itself again now.
+    """
+    if not pinned:
+        return {}
+    results: dict[str, bool] = {}
+    with ThreadPoolExecutor(max_workers=min(5, len(pinned))) as pool:
+        futures = {pool.submit(probe_ip, host, ip, timeout=timeout): host for host, ip in pinned.items()}
+        for future in as_completed(futures):
+            host = futures[future]
+            try:
+                results[host] = bool(future.result().ok)
+            except Exception:
+                results[host] = False
+    return results
+
+
+def _plan_entries(
+    report: DiagnosisReport,
+    *,
+    probe=None,
+) -> tuple[dict[str, str], list[str], list[str]]:
     """Build the hosts plan.
 
     Priority per domain:
       1. an IP that passed TLS/HTTP probing in this diagnosis;
-      2. the IP already present in our managed block (it worked at some point,
-         and dropping it only falls back to polluted system DNS);
+      2. the IP already present in our managed block, but only after it passes a
+         fresh TLS/HTTP probe right now;
       3. omit the domain.
 
     Returns (entries, carried_hosts, skipped_hosts).
@@ -77,14 +102,32 @@ def _plan_entries(report: DiagnosisReport) -> tuple[dict[str, str], list[str], l
     entries: dict[str, str] = {}
     carried: list[str] = []
     skipped: list[str] = []
-    pinned = report.pinned or {}
+    pinned = {
+        host: ip
+        for host, ip in (report.pinned or {}).items()
+        if ip and valid_public_ip(ip)
+    }
+    pending = [
+        spec.host
+        for spec in DOMAINS
+        if spec.host in pinned
+        and not (report.best.get(spec.host) is not None and report.best[spec.host].ok and valid_public_ip(report.best[spec.host].ip))
+    ]
+    if pending:
+        if probe is None:
+            validated = _probe_pinned({host: pinned[host] for host in pending})
+        else:
+            validated = {host: bool(probe(host, pinned[host])) for host in pending}
+    else:
+        validated = {}
+
     for spec in DOMAINS:
         best = report.best.get(spec.host)
         if best is not None and best.ok and valid_public_ip(best.ip):
             entries[spec.host] = best.ip
             continue
         previous = pinned.get(spec.host)
-        if previous and valid_public_ip(previous):
+        if previous and validated.get(spec.host):
             entries[spec.host] = previous
             carried.append(spec.host)
             continue
