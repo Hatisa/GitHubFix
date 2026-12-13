@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "githubfix"
-version = "1.3.1"
+version = "1.3.2"
 description = "GitHubFix - GitHub smart connection assistant for Windows"
 requires-python = ">=3.10"
 dependencies = []

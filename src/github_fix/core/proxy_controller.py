@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +41,7 @@ class ProxyStatus:
     git_proxy: str = ""
     stats: dict | None = None
     message: str = ""
+    pid: int = 0
 
 
 class ProxyController:
@@ -74,6 +77,7 @@ class ProxyController:
                 "pac_url": self.pac.url,
                 "previous_git_proxy": self._previous_git_proxy,
                 "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "pid": os.getpid(),
             }
         )
         if not git_ok:
@@ -83,6 +87,13 @@ class ProxyController:
     def stop(self, restore_system: bool = True) -> tuple[bool, str]:
         messages: list[str] = []
         state = _read_state()
+        if not self.proxy.running:
+            running, pid, _ = self.running_elsewhere()
+            if running and pid and pid != os.getpid():
+                if _terminate(pid):
+                    messages.append(f"已结束后台智能代理进程（PID {pid}）")
+                else:
+                    messages.append(f"未能结束后台进程 PID {pid}，请以管理员身份重试")
         previous = state.get("previous_git_proxy", self._previous_git_proxy)
         current_git = git_tools._get_config("http.https://github.com.proxy")
         try:
@@ -115,6 +126,20 @@ class ProxyController:
     def status(self) -> ProxyStatus:
         system = system_proxy.read_settings()
         git_proxy = git_tools._get_config("http.https://github.com.proxy")
+        if not self.proxy.running:
+            running, pid, message = self.running_elsewhere()
+            if running:
+                state = _read_state()
+                return ProxyStatus(
+                    running=True,
+                    proxy_port=int(state.get("proxy_port", 0) or 0),
+                    pac_url=str(state.get("pac_url", "")),
+                    system_pac="githubfix.pac" in (system.auto_config_url or ""),
+                    git_proxy=git_proxy,
+                    stats=None,
+                    message=message,
+                    pid=pid,
+                )
         return ProxyStatus(
             running=self.proxy.running,
             proxy_port=self.proxy.port,
@@ -124,6 +149,17 @@ class ProxyController:
             stats=self.proxy.stats.to_dict() if self.proxy.running else None,
             message="运行中" if self.proxy.running else "未运行",
         )
+
+    @staticmethod
+    def running_elsewhere() -> tuple[bool, int, str]:
+        """Return (running, pid, message) for a background instance owning the port."""
+        state = _read_state()
+        port = int(state.get("proxy_port", 0) or 0)
+        if not state.get("active") or not port or not _port_open(port):
+            return False, 0, ""
+        pid = int(state.get("pid", 0) or 0)
+        pac_url = str(state.get("pac_url", ""))
+        return True, pid, f"后台智能代理运行中（127.0.0.1:{port}" + (f"，PID {pid}" if pid else "") + f"，PAC {pac_url}）"
 
     @staticmethod
     def recover_stale() -> tuple[bool, str]:
@@ -141,6 +177,9 @@ class ProxyController:
             return False, ""
         port = int(state.get("proxy_port", 0) or 0)
         if port and _port_open(port):
+            pid = int(state.get("pid", 0) or 0)
+            if pid and _terminate(pid) and not _port_open(port):
+                return True, f"已结束后台残留的智能代理进程（PID {pid}）"
             return False, "检测到另一个 GitHubFix 实例正在使用智能代理"
         messages: list[str] = []
         previous = state.get("previous_git_proxy", "")
@@ -159,6 +198,25 @@ class ProxyController:
         except OSError:
             pass
         return True, "；".join(messages)
+
+
+def _terminate(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 15)
+            return True
+        except OSError:
+            return False
+    try:
+        proc = subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F"],
+            capture_output=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
 
 
 def _port_open(port: int) -> bool:
