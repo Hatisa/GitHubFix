@@ -14,3 +14,4 @@ repro_*.py
 cooldown_test.py
 probe_now.py
 qa_*.py
+.local/
