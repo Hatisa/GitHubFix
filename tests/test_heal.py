@@ -162,5 +162,33 @@ class HealTests(unittest.TestCase):
         self.assertIn("反复失效", outcome.message)
 
 
+    def test_heal_retries_when_first_round_finds_no_working_ip(self):
+        write_hosts(self.hosts, {"github.com": "20.205.243.166"})
+        report = DiagnosisReport(
+            generated_at="2026-01-01T00:00:00+08:00",
+            admin=True,
+            hosts_path="",
+            hosts_managed=True,
+            hosts_legacy=False,
+            best={spec.host: ProbeResult(host=spec.host, ip="140.82.113.3", ok=True, status=200) for spec in DOMAINS},
+        )
+        calls = {"n": 0}
+
+        def flaky_repair(report_arg, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return mock.Mock(applied=False, message="可用 IP 不足或验证失败")
+            return mock.Mock(applied=True, message="ok", entries={"github.com": "140.82.113.3"})
+
+        with mock.patch.object(heal, "probe_ip", side_effect=fake_probe({"github.com"})), mock.patch.object(
+            heal, "is_admin", return_value=True
+        ), mock.patch("github_fix.core.diagnostics.diagnose", return_value=report), mock.patch(
+            "github_fix.core.service.repair", side_effect=flaky_repair
+        ), mock.patch.object(heal.time, "sleep", return_value=None):
+            outcome = heal.heal()
+        self.assertEqual(calls["n"], 2)
+        self.assertTrue(outcome.healed)
+
+
 if __name__ == "__main__":
     unittest.main()

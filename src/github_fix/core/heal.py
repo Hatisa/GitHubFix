@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable
@@ -17,6 +18,9 @@ SSH_HOST = "ssh.github.com"
 # 单个边缘 IP 会时通时断：记住最近几轮结果，连续抖动也当成失效处理。
 HISTORY_LENGTH = 6
 FLAKY_FAILURES = 2
+# 抖动时整轮候选可能同时超时：重试一次，避免“修不动”
+REPAIR_ATTEMPTS = 2
+REPAIR_RETRY_DELAY = 8
 
 
 @dataclass
@@ -231,11 +235,25 @@ def heal(
     from .diagnostics import diagnose
     from .service import repair
 
-    try:
-        report = diagnose(progress=progress, include_mirrors=False, quick=True)
-        result = repair(report, progress=progress)
-    except Exception as exc:
-        outcome.message = f"自动修复失败: {exc}"
+    report = None
+    result = None
+    last_error = ""
+    # 线路抖动时整轮候选可能同时超时；稍等再试一次，通常就能挑到可用 IP。
+    for attempt in range(1, REPAIR_ATTEMPTS + 1):
+        try:
+            report = diagnose(progress=progress, include_mirrors=False, quick=True)
+            result = repair(report, progress=progress)
+        except Exception as exc:
+            last_error = str(exc)
+            result = None
+        if result is not None and result.applied:
+            break
+        if attempt < REPAIR_ATTEMPTS:
+            log(f"这一轮没有可用的 GitHub IP（{getattr(result, 'message', '') or last_error}），{REPAIR_RETRY_DELAY} 秒后重试…")
+            time.sleep(REPAIR_RETRY_DELAY)
+
+    if result is None:
+        outcome.message = f"自动修复失败: {last_error}"
         return outcome
 
     outcome.report = report
@@ -253,6 +271,8 @@ def heal(
 
 __all__ = [
     "FLAKY_FAILURES",
+    "REPAIR_ATTEMPTS",
+    "REPAIR_RETRY_DELAY",
     "HEALTH_CORE",
     "HISTORY_LENGTH",
     "HealOutcome",
