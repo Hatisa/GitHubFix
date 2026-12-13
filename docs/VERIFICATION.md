@@ -10,7 +10,7 @@
     $env:PYTHONPATH = "$PWD\src"
     python -m unittest discover -s tests -v
 
-结果：共 24 个测试，22 个通过，2 个真实网络测试默认跳过。
+结果：共 28 个测试，26 个通过，2 个真实网络测试默认跳过。
 
 覆盖范围：
 
@@ -22,6 +22,9 @@
 - **1.2.0 新增**：`check_hosts_health` 能判定已写入 IP 是否失效（github.com 失效即标记 stale）；
 - **1.2.0 新增**：托管块缺失时不误报，`--check-only` 绝不写入；
 - **1.2.0 新增**：`_plan_entries` 不再无条件沿用旧 IP，探测失败的旧条目被丢弃。
+- **1.3.0 新增**：当前可达但最近 6 轮中失败 ≥2 次的域名判定为「抖动」并触发自动修复；
+- **1.3.0 新增**：修复成功后清空该域名历史，避免刚写入的新 IP 被旧记录判成抖动；
+- **1.3.0 新增**：`--check-only` 在抖动场景下只报告不写入。
 
 ## 2. 真实网络诊断
 
@@ -85,10 +88,18 @@
 
 - `dist/GitHubFix.exe`：PyInstaller onefile/windowed，manifest 为 `requireAdministrator`；
 - `dist/GitHubFix-CLI.exe`：PyInstaller onefile/console，manifest 为 `asInvoker`；
-- 两个 EXE 均包含应用图标与版本信息（1.1.0）；
+- 两个 EXE 均包含应用图标与版本信息（1.3.0）；
 - 最终 EXE 的 SHA-256 见 `dist/SHA256SUMS.txt`。
 
-## 6. 已知限制
+## 6. 1.3.0 的抖动案例
+
+2026-12-13 实测：hosts 中 `github.com → 57.155.223.240`。
+
+- 21:49 `curl https://github.com/` 超时（000），同一 IP 在 21:51 又恢复 200/0.69 s；
+- 1.2.1 的 5 分钟健康检查在该 IP「恰好可达」的那一轮判定为健康，因此不修复，用户仍会间歇性打不开；
+- 1.3.0 依据抖动历史（该域名最近多轮 0/1 混合）判定不健康，即使本轮成功也会重新测速并换 IP。
+
+## 7. 已知限制
 
 - 当前网络对 GitHub 的丢包很严重，同一 IP 可能几十秒内从 200 ms 变成超时；程序通过二次抽样、直连验证和备选 IP 切换降低风险，但无法消除线路本身的波动。
 - 如果所有 GitHub IP 均不可达，hosts 和本地连接器都无法保证成功；需要使用合法代理或 SSH 443 等替代路径。

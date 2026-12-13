@@ -489,9 +489,9 @@ class GitHubFixApp:
         if not health.managed:
             messagebox.showinfo("hosts 健康检查", "hosts 中没有 GitHubFix 配置，请先执行一键智能加速。", parent=self.root)
             return
-        if health.ok:
+        if health.ok and not health.flaky:
             return
-        dead = "、".join(health.dead) or "未知"
+        dead = "、".join(health.dead or health.flaky) or "未知"
         if not is_admin():
             messagebox.showwarning(
                 "hosts 中的 IP 已失效",
@@ -499,11 +499,13 @@ class GitHubFixApp:
                 parent=self.root,
             )
             return
-        if messagebox.askyesno(
-            "hosts 中的 IP 已失效",
-            f"以下域名的 IP 已不可达：{dead}\n\n是否立即重新测速并修复？",
-            parent=self.root,
-        ):
+        title = "hosts 中的 IP 已失效" if health.dead else "hosts 中的 IP 不稳定"
+        detail = (
+            f"以下域名的 IP 已不可达：{dead}"
+            if health.dead
+            else f"以下域名近期反复失效（时通时断）：{dead}"
+        )
+        if messagebox.askyesno(title, f"{detail}\n\n是否立即重新测速并修复？", parent=self.root):
             self._heal_now()
 
     def _heal_now(self) -> None:
@@ -528,6 +530,9 @@ class GitHubFixApp:
             return
         if not health.managed:
             text = "hosts 健康：未安装 GitHubFix 配置"
+            colour = YELLOW
+        elif health.flaky:
+            text = f"hosts 健康：校验通过但近期抖动 → {'、'.join(health.flaky)}（下次检查自动修复）"
             colour = YELLOW
         elif health.ok:
             text = f"hosts 健康：{len(health.reachable)} 个域名直连可用（检查于 {health.checked_at[11:19]}）"

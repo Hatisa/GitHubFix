@@ -114,5 +114,53 @@ class HealTests(unittest.TestCase):
         self.assertIn("github.com", outcome.message)
 
 
+    def test_flaky_domain_triggers_repair_even_when_reachable(self):
+        write_hosts(self.hosts, {"github.com": "20.205.243.166"})
+        # 历史：最近几轮反复失败，但这一次探测恰好成功 —— 真实网络里的“时通时断”。
+        heal.save_history({"github.com": [0, 0, 1, 0]})
+        report = DiagnosisReport(
+            generated_at="2026-01-01T00:00:00+08:00",
+            admin=True,
+            hosts_path="",
+            hosts_managed=True,
+            hosts_legacy=False,
+            best={spec.host: ProbeResult(host=spec.host, ip="140.82.113.3", ok=True, status=200) for spec in DOMAINS},
+        )
+        with mock.patch.object(heal, "probe_ip", side_effect=fake_probe(set())), mock.patch.object(
+            heal, "is_admin", return_value=True
+        ), mock.patch("github_fix.core.diagnostics.diagnose", return_value=report), mock.patch(
+            "github_fix.core.service.repair", return_value=mock.Mock(applied=True, message="ok", entries={"github.com": "140.82.113.3"})
+        ) as repair_mock:
+            outcome = heal.heal()
+        self.assertTrue(outcome.healed)
+        self.assertTrue(outcome.healthy)
+        # 修复后旧历史被清空，抖动标记随之消失。
+        self.assertEqual(outcome.health.flaky, [])
+        repair_mock.assert_called_once()
+
+    def test_reset_history_forgets_old_failures(self):
+        heal.save_history({"github.com": [0, 0, 0]})
+        heal.reset_history({"github.com": "140.82.113.3"})
+        self.assertEqual(heal.load_history(), {})
+
+    def test_flaky_detection_threshold(self):
+        history = {"github.com": [0, 0, 1], "api.github.com": [1, 1, 1]}
+        flaky = heal.flaky_domains(history, {"github.com": True, "api.github.com": True})
+        self.assertEqual(flaky, ["github.com"])
+        # 当前这次已经失败时，问题归到 dead，不重复算抖动。
+        self.assertEqual(heal.flaky_domains(history, {"github.com": False}), [])
+
+    def test_heal_check_only_reports_flaky(self):
+        write_hosts(self.hosts, {"github.com": "20.205.243.166"})
+        heal.save_history({"github.com": [0, 0, 1]})
+        with mock.patch.object(heal, "probe_ip", side_effect=fake_probe(set())), mock.patch(
+            "github_fix.core.service.repair"
+        ) as repair_mock:
+            outcome = heal.heal(check_only=True)
+        repair_mock.assert_not_called()
+        self.assertFalse(outcome.healthy)
+        self.assertIn("反复失效", outcome.message)
+
+
 if __name__ == "__main__":
     unittest.main()
