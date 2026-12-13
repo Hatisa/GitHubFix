@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 - 2026-12-13
+
+### Fixed
+
+- `GitHubFix-CLI.exe proxy start` 在前台阻塞，进程被强行结束时会把系统 PAC 留在注册表里指向已停止的端口，导致浏览器访问 GitHub 失败。现在会接管 SIGINT/SIGTERM/SIGBREAK 并保证退出前恢复系统代理与 Git 代理。
+- 桌面程序启动时会自动清理上次异常退出遗留的 PAC 与 Git 代理，避免残留配置叠加。
+
 ## 1.2.0 - 2026-12-13
 
 ### Fixed

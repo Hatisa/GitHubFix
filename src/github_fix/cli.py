@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 import time
 from typing import Sequence
@@ -105,18 +106,68 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0 if (ok and ok_proxy) else 1
 
 
+def _install_stop_handlers(controller: ProxyController) -> None:
+    """尽量保证控制台被关闭/Ctrl+Break 时也恢复系统代理。
+
+    Windows 下任务管理器结束进程不会给任何回调机会，因此 `proxy start`
+    还会在启动前调用 recover_stale() 清理上一次的残留。
+    """
+    def _restore() -> None:
+        try:
+            controller.stop()
+        except Exception:
+            pass
+
+    def _handle(signum, frame):  # noqa: ARG001
+        _restore()
+        raise KeyboardInterrupt
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _handle)
+        except (ValueError, OSError):
+            continue
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+
+            @handler_type
+            def _console_handler(event: int) -> bool:
+                if event in (0, 1, 2, 5, 6):  # CTRL_C/CTRL_BREAK/CLOSE/LOGOFF/SHUTDOWN
+                    _restore()
+                return False
+
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(_console_handler, True)
+            _install_stop_handlers._keep = _console_handler  # 防止回调被回收
+        except Exception:
+            pass
+
+
 def cmd_proxy(args: argparse.Namespace) -> int:
     controller = ProxyController()
     if args.action == "start":
+        recovered, recover_message = ProxyController.recover_stale()
+        if recovered:
+            _print("已清理上次遗留的代理设置：" + recover_message)
         ok, message = controller.start()
         _print(message)
         if not ok:
             return 1
-        _print("智能代理运行中。按 Ctrl+C 停止并恢复系统代理。")
+        _print("智能代理运行中（前台阻塞）。按 Ctrl+C 停止并恢复系统代理；后台运行请用桌面程序。")
+        _install_stop_handlers(controller)
         try:
             while True:
                 time.sleep(1)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, SystemExit):
+            pass
+        finally:
             _print("\n正在停止…")
             _print(controller.stop()[1])
         return 0
